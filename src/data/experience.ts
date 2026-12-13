@@ -48,7 +48,6 @@ export const experience: { company: string; role: string; team?: string; dates: 
     year: "2021",
     bullets: [
       "Wrote directed workloads and microbenchmarks to characterize the power efficiency of the Streaming Multiprocessor (SM), targeting specific parts of the memory hierarchy and execution pipeline",
-      "Built a pipeline for comparative power studies and analyzed per-unit energy data to identify inefficiencies",
     ],
   },
 ];
