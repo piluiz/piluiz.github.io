@@ -16,9 +16,7 @@ import AsciiBox from "../../components/AsciiBox.astro";
 
 ## Overview
 
-COOL is a small language built for teaching compilers, but it has the features that make real object-oriented languages tricky to compile: classes, inheritance, method overriding, `SELF_TYPE`, and a `case` expression that branches on an object's runtime type.
-
-The compiler was built in stages, one assignment at a time. Each stage reads the previous stage's output, so the whole thing runs as a pipeline:
+COOL is a small teaching language, but it has the features that make object-oriented languages tricky to compile: classes, inheritance, overriding, `SELF_TYPE`, and a `case` that branches on an object's runtime type. I built the compiler one stage per assignment, each reading the previous stage's output:
 
 <AsciiBox
   label="pipeline"
@@ -32,49 +30,37 @@ The compiler was built in stages, one assignment at a time. Each stage reads the
 `}
 />
 
-## Front end
+## Front end and code generation
 
-The lexer (flex) and parser (bison) turn COOL source into an abstract syntax tree. Two things go beyond the standard grammar:
+The lexer (flex) and parser (bison) build the syntax tree. I added a C-style `for` loop, which the parser rewrites into COOL's `let` and `while`, and error recovery so one run reports every syntax error.
 
-- **A C-style `for` loop**, which COOL doesn't have. The parser rewrites it into the `let` and `while` that COOL does have, so no later stage needs to know it exists.
-- **Error recovery** at class, method, block, `let`, and loop boundaries, so one run reports every syntax error instead of stopping at the first.
+The code generator turns the type-checked tree into LLVM IR. Most of the work is in how objects are laid out:
 
-## Code generation
+- **Vtables.** Every object starts with a pointer to its class's vtable. A subclass keeps its parent's method slots in the same order, so **dynamic dispatch** is a load from a fixed slot, whatever the object's real class.
+- **`case` as a range check.** Classes are numbered in a depth-first walk of the inheritance tree, so a class's subclasses get the numbers right after it, and "is this a `Foo` or a subclass?" is a single range comparison.
+- **Boxing.** `Int` and `Bool` stay plain `i32` and `i1` values, and only become heap objects when used as an `Object`.
 
-The code generator walks the type-checked tree and emits LLVM IR. Most of the work is in how objects are represented:
-
-- **Objects and vtables.** Every object starts with a pointer to its class's vtable, followed by its attributes, with the parent's attributes first. A subclass's vtable keeps its parent's method slots in the same order, so a method call is a load from a fixed slot no matter which subclass the object really is. That's what makes **dynamic dispatch** work.
-- **`case` as a range check.** Classes are numbered in a depth-first walk of the inheritance tree, so every class's subclasses get the numbers right after it. Checking "is this object a `Foo` or a subclass of `Foo`" becomes one comparison against a range of numbers. Branches are tried most-specific first.
-- **Boxing.** `Int` and `Bool` stay plain `i32` and `i1` values while their type is known, and are only wrapped in a heap object when they're used as an `Object`, such as when stored in an `Object` variable or used in a `case`.
-- **Runtime.** A small C++ runtime provides the built-in classes (`Object`, `IO`, `String`) and their methods, like string concatenation and input and output.
-
-I checked it with 47 test programs, comparing each one's output and exit code against the course's reference compiler.
+A small C++ runtime provides the built-in classes (`Object`, `IO`, `String`). I checked everything with 47 test programs against the course's reference compiler.
 
 ## Register allocation
 
-LLVM lets you swap in your own register allocator, so I built one as a pass inside LLVM 19's back end (`llc -regalloc=simple`) and ran my COOL programs through it.
-
-For extra credit, I made it **call-aware**. A function call may overwrite the caller-saved registers, so a value kept in one has to be saved before the call and reloaded after it. Callee-saved registers survive the call. My allocator checks whether each value is still needed after a call, and if so, it prefers a callee-saved register. Values that don't cross a call are steered toward caller-saved registers, which keeps the few callee-saved ones free for the values that need them.
-
-That cut the number of reloads the allocator adds by **about 11%** across my COOL test programs, with every test still passing.
+I also wrote a register allocator as a pass inside LLVM 19's back end, and for extra credit made it **call-aware**. A call can overwrite caller-saved registers, so a value kept in one has to be saved and reloaded around it. My allocator puts values that are still needed after a call in callee-saved registers, and steers everything else away from them. That cut the reloads it adds by **about 11%** on my COOL test programs.
 
 ## Optimization passes
 
-The last assignment was three passes for LLVM 19, built as a plugin and run inside the course's full optimization pipeline. My partner and I pair-programmed all three, taking turns writing the code.
+The last assignment was three LLVM passes, built as a plugin and run inside the course's full optimization pipeline. My partner and I pair-programmed them, taking turns writing the code.
 
 <p class="key"><span class="mine">✦ highlighted</span> = parts I wrote.</p>
 
-- **Loop analysis** finds each loop, its body, and its exits. I wrote <strong class="mine">finding the preheader and exits, and sorting loops innermost-first</strong>, so inner loops are optimized before the loops around them.
-- **Loop-invariant code motion (LICM)** moves work that gives the same result on every iteration out of the loop. I wrote <strong class="mine">the check for which instructions don't change between iterations, and moving them out</strong>. My partner wrote the safety checks and the memory handling, which uses LLVM's alias analysis to decide whether loads and stores can move too.
-- **Sparse conditional constant propagation (SCCP)** finds values that are always the same constant, branches that always go the same way, and code that can never run. I wrote <strong class="mine">the main worklist loop and the rewrite that replaces constants and simplifies branches</strong>.
+- **Loop analysis** finds each loop's blocks. I wrote <strong class="mine">finding the preheader and exits, and ordering loops innermost-first</strong>.
+- **Loop-invariant code motion (LICM)** moves work that doesn't change between iterations out of the loop. I wrote <strong class="mine">the invariance check and moving instructions out</strong>; my partner wrote the safety checks and the alias analysis for loads and stores.
+- **Sparse conditional constant propagation (SCCP)** finds values that are always constant and code that can never run. I wrote <strong class="mine">the main worklist loop and the final rewrite</strong>.
 
-### Loops
-
-A loop's header is the block every iteration starts from, and the edge back to it is what makes it a loop. The preheader is the one block that leads into the loop from outside, and it runs once. That makes it where LICM puts the work it moves out. If a loop doesn't have one, LICM creates it.
+LICM moves work into the loop's **preheader**, the one block that leads into the loop and runs once. If a loop doesn't have one, LICM creates it.
 
 <AsciiBox
   label="natural loop"
-  caption="highlighted = the blocks my part of the analysis finds; LICM moves work into the preheader"
+  caption="highlighted = the blocks my part of the analysis finds"
   art={`
                      ┌───────── back edge ─────────┐
                      ▼                             │
@@ -85,9 +71,7 @@ A loop's header is the block every iteration starts from, and the edge back to i
 `}
 />
 
-### SCCP
-
-SCCP gives every value one of three states. It starts as *unknown*, becomes a *constant* once the pass sees one, and drops to *varies* if it ever sees two different values. Values only move down, so the pass always finishes. The key trick is that SCCP only looks at code it has already shown can run, so values from dead branches never drag a constant down to *varies*.
+SCCP tracks each value as *unknown*, *one constant*, or *varies*, and values only move down. The trick is that it only looks at code it has already shown can run, so a dead branch can't drag a constant down to *varies*.
 
 <AsciiBox
   label="lattice"
@@ -101,9 +85,7 @@ SCCP gives every value one of three states. It starts as *unknown*, becomes a *c
 `}
 />
 
-### An example: SCCP
-
-Here's one of the course benchmarks, shown as C. On the first iteration `j` and `i` are both 1, so `j > 0` is true, `i` is reset to 1, and the `else` never runs. That's true on every later iteration too. But the compiler can only prove it by ignoring the `else`, since that's the only code that could change `i`, and that's exactly what SCCP does.
+Here's a course benchmark, shown as C. `j` starts at 1, so `j > 0` is always true and the `else` never runs. Only by ignoring that `else` can the compiler prove `i` is always 1, which is exactly what SCCP does:
 
 ```c
 // before
@@ -132,6 +114,4 @@ int foo(int n) {
 }
 ```
 
-Across the 15 course benchmarks, each optimized program prints the same output and exits with the same code as before. SCCP removed 20 instructions, folded 5 branches, and proved 4 blocks could never run. It produced the same final code as LLVM's built-in SCCP on all 15. LICM moved 22 computations and 2 stores out of loops.
-
-We also wrote our own tests with FileCheck, LLVM's test-matching tool, to check the optimized IR line by line, and built every C test before and after our passes to check they still behave the same.
+On all 15 course benchmarks, the optimized programs behave exactly as before, and our SCCP produces the same code as LLVM's built-in one. The report has the full results and more examples.
